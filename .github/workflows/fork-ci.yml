@@ -8,7 +8,7 @@ on:
         type: boolean
         default: true
       test_filter:
-        description: "Optional comma/space-separated -only-testing targets (blank = full ~2,900-test suite)"
+        description: "Optional comma/space-separated -only-testing targets (blank = full ~4,600-test suite)"
         type: string
         required: false
         default: ""
@@ -33,9 +33,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  unit-tests:
-    name: Unit Tests (iOS Simulator)
-    if: inputs.run_unit_tests == true
+  # Single macOS job runs both XcodeGen drift (~10s) and iOS Simulator unit tests so a full run
+  # only needs to acquire one scarce macOS runner instead of queuing for two in parallel.
+  macos:
+    name: macOS (XcodeGen & Unit Tests)
+    if: inputs.run_xcodegen_drift == true || inputs.run_unit_tests == true
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -43,16 +45,48 @@ jobs:
         uses: actions/checkout@v7
         with:
           # The index completeness test parses protobufs/meshtastic/*.proto.
-          submodules: recursive
+          submodules: ${{ inputs.run_unit_tests && 'recursive' || false }}
+
+      - name: Check XcodeGen drift
+        if: inputs.run_xcodegen_drift == true
+        run: |
+          version=$(tr -d '[:space:]' < .xcodegen-version)
+          echo "Pinned XcodeGen: $version"
+          curl -fsSL -o /tmp/xcodegen.zip \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${version}/xcodegen.zip"
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen-dist
+          export PATH="/tmp/xcodegen-dist/xcodegen/bin:$PATH"
+
+          have=$(xcodegen --version | sed 's/Version: //' | tr -d '[:space:]')
+          if [ "$have" != "$version" ]; then
+            echo "::error::XcodeGen $have found, but $version is pinned in .xcodegen-version."
+            exit 1
+          fi
+          echo "XcodeGen $have matches the pin."
+
+          xcodegen generate
+
+          git add -A Meshtastic.xcodeproj
+          if ! git diff --staged --quiet -- Meshtastic.xcodeproj; then
+            echo "::error::Meshtastic.xcodeproj is out of date. Regenerate with XcodeGen $version and commit."
+            git diff --staged --stat -- Meshtastic.xcodeproj
+            git diff --staged -- Meshtastic.xcodeproj | head -200
+            exit 1
+          fi
+          git reset --quiet HEAD -- Meshtastic.xcodeproj
+          echo "Committed project matches project.yml."
 
       - name: Select Xcode
+        if: inputs.run_unit_tests == true
         # 26.4 or later: mvt-tools 3.x, which VectorTiles needs, declares Swift tools 6.3.
         run: sudo xcode-select -s /Applications/Xcode_26.4.1.app/Contents/Developer
 
       - name: List iPhone simulators
+        if: inputs.run_unit_tests == true
         run: xcrun simctl list devices available | grep -E "^-- |iPhone"
 
       - name: Run unit tests
+        if: inputs.run_unit_tests == true
         env:
           TEST_FILTER: ${{ inputs.test_filter }}
         run: |
@@ -105,50 +139,9 @@ jobs:
           echo "### Unit Tests Summary" >> "$GITHUB_STEP_SUMMARY"
           echo "- Executed **$executed** Swift Testing test(s) (filter: \`${TEST_FILTER:-full suite}\`)." >> "$GITHUB_STEP_SUMMARY"
           if [[ -z "${TEST_FILTER//[[:space:]]/}" ]] && (( executed < 2000 )); then
-            echo "Expected the full unit suite (~2,900 tests), only $executed ran." >&2
+            echo "Expected the full unit suite (~4,600 tests), only $executed ran." >&2
             exit 1
           fi
-
-  xcodegen-drift:
-    name: XcodeGen drift
-    if: inputs.run_xcodegen_drift == true
-    runs-on: macos-26
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install the pinned XcodeGen
-        run: |
-          version=$(tr -d '[:space:]' < .xcodegen-version)
-          echo "Pinned XcodeGen: $version"
-          curl -fsSL -o /tmp/xcodegen.zip \
-            "https://github.com/yonaskolb/XcodeGen/releases/download/${version}/xcodegen.zip"
-          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen-dist
-          echo "/tmp/xcodegen-dist/xcodegen/bin" >> "$GITHUB_PATH"
-
-      - name: Assert the exact pinned version
-        run: |
-          want=$(tr -d '[:space:]' < .xcodegen-version)
-          have=$(xcodegen --version | sed 's/Version: //' | tr -d '[:space:]')
-          if [ "$have" != "$want" ]; then
-            echo "::error::XcodeGen $have found, but $want is pinned in .xcodegen-version."
-            exit 1
-          fi
-          echo "XcodeGen $have matches the pin."
-
-      - name: Regenerate
-        run: xcodegen generate
-
-      - name: Fail on drift
-        run: |
-          git add -A Meshtastic.xcodeproj
-          if ! git diff --staged --quiet -- Meshtastic.xcodeproj; then
-            echo "::error::Meshtastic.xcodeproj is out of date. Regenerate with XcodeGen $(tr -d '[:space:]' < .xcodegen-version) and commit."
-            git diff --staged --stat -- Meshtastic.xcodeproj
-            git diff --staged -- Meshtastic.xcodeproj | head -200
-            exit 1
-          fi
-          echo "Committed project matches project.yml."
 
   settings-catalogue:
     name: Settings catalogue drift
