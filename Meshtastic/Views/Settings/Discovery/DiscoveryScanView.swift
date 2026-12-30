@@ -457,7 +457,8 @@ extension DiscoveryScanView {
 		init?(
 			beacon: DiscoveredBeaconEntity,
 			radioRegion: Int,
-			regionPresets: [Config.LoRaConfig.RegionCode: RegionPresetInfo]
+			regionPresets: [Config.LoRaConfig.RegionCode: RegionPresetInfo],
+			firmwareVersion: String? = nil
 		) {
 			let isCustom = beacon.hasOfferChannel && !beacon.offerChannelName.isEmpty
 			if !isCustom, beacon.offeredFrequencySlot == nil { return nil }
@@ -467,7 +468,8 @@ extension DiscoveryScanView {
 				channel: isCustom ? (beacon.offerChannelName, beacon.offerChannelPSK) : nil,
 				frequencySlot: beacon.offeredFrequencySlot,
 				radioRegion: radioRegion,
-				regionPresets: regionPresets
+				regionPresets: regionPresets,
+				firmwareVersion: firmwareVersion
 			) else { return nil }
 			self.init(name: isCustom ? beacon.offerChannelName : "", preset: target.preset, scanTarget: target)
 		}
@@ -492,7 +494,8 @@ extension DiscoveryScanView {
 			guard let channel = BeaconChannel(
 				beacon: beacon,
 				radioRegion: radioRegion,
-				regionPresets: accessoryManager.loRaRegionPresets
+				regionPresets: accessoryManager.loRaRegionPresets,
+				firmwareVersion: accessoryManager.connectedVersion
 			) else { continue }
 			if !channel.name.isEmpty,
 			   joined.contains("\(beacon.offerChannelName)|\(beacon.offerChannelPSK.base64EncodedString())") { continue }

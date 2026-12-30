@@ -149,10 +149,20 @@ struct MeshBeaconConfig: View {
 	}
 
 	/// Slots for the offered preset, which is always the radio's own.
-	private var offerSlotCount: Int { MeshBeaconSlots.slotCount(region: nodeRegion, preset: nodeModemPreset) }
+	private var offerSlotCount: Int {
+		MeshBeaconSlots.slotCount(
+			region: nodeRegion,
+			preset: nodeModemPreset,
+			firmwareVersion: node?.knownFirmwareVersion ?? accessoryManager.connectedVersion
+		)
+	}
 
 	private func slotCount(for target: BroadcastTargetDraft) -> Int {
-		MeshBeaconSlots.slotCount(region: nodeRegion, preset: target.preset >= 0 ? target.preset : nodeModemPreset)
+		MeshBeaconSlots.slotCount(
+			region: nodeRegion,
+			preset: target.preset >= 0 ? target.preset : nodeModemPreset,
+			firmwareVersion: node?.knownFirmwareVersion ?? accessoryManager.connectedVersion
+		)
 	}
 
 	/// A target pointing at a channel the radio no longer has. Unknown until the channels load.

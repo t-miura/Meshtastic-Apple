@@ -70,7 +70,7 @@ enum MeshBeaconFlags {
 /// the receiver derives the slot from the region, preset and channel name.
 enum MeshBeaconSlots {
 	/// How many slots `preset` has in `region`, or 0 when the region is unknown.
-	static func slotCount(region: Int32, preset: Int32) -> Int {
+	static func slotCount(region: Int32, preset: Int32, firmwareVersion: String? = nil) -> Int {
 		guard preset >= 0 else { return 0 }
 		return LoRaChannelCalculator(
 			regionCode: Int(region),
@@ -78,7 +78,8 @@ enum MeshBeaconSlots {
 			modemPreset: Int(preset),
 			channelNum: 0,
 			bandwidth: 0,
-			overrideFrequency: 0
+			overrideFrequency: 0,
+			firmwareVersion: firmwareVersion
 		).numChannels()
 	}
 

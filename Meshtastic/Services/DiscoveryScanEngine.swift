@@ -80,7 +80,8 @@ struct ScanTarget: Equatable {
 		channel: (name: String, psk: Data)?,
 		frequencySlot: Int?,
 		radioRegion: Int,
-		regionPresets: [Config.LoRaConfig.RegionCode: RegionPresetInfo] = [:]
+		regionPresets: [Config.LoRaConfig.RegionCode: RegionPresetInfo] = [:],
+		firmwareVersion: String? = nil
 	) -> ScanTarget? {
 		let region = LoRaChannelCalculator.beaconRegion(offerRegion: offerRegion, radioRegion: radioRegion)
 		let preset = LoRaChannelCalculator.beaconPreset(
@@ -88,7 +89,7 @@ struct ScanTarget: Equatable {
 			regionInfo: LoRaChannelCalculator.regionInfo(regionCode: region, in: regionPresets)
 		)
 		if let frequencySlot, region != 0,
-		   !LoRaChannelCalculator.isValidBeaconSlot(frequencySlot, regionCode: region, preset: preset) {
+		   !LoRaChannelCalculator.isValidBeaconSlot(frequencySlot, regionCode: region, preset: preset, firmwareVersion: firmwareVersion) {
 			return nil
 		}
 		let channel = channel?.name.isEmpty == false ? channel : nil
@@ -787,16 +788,18 @@ final class DiscoveryScanEngine {
 			offeredPreset = nil
 		}
 		let hasCustomChannel = beacon.hasOfferChannel && !beacon.offerChannel.name.isEmpty
-		let radioRegion = modelContext.flatMap {
-			getNodeInfo(id: Int64(UserDefaults.preferredPeripheralNum), context: $0)?.loRaConfig?.regionCode
+		let radioNode = modelContext.flatMap {
+			getNodeInfo(id: Int64(UserDefaults.preferredPeripheralNum), context: $0)
 		}
+		let radioRegion = radioNode?.loRaConfig?.regionCode
 		guard let target = ScanTarget.beacon(
 			offeredPreset: offeredPreset,
 			offerRegion: beacon.offerRegion != .unset ? beacon.offerRegion.rawValue : 0,
 			channel: hasCustomChannel ? (beacon.offerChannel.name, beacon.offerChannel.psk) : nil,
 			frequencySlot: beacon.hasOfferFrequencySlot && beacon.offerFrequencySlot > 0 ? Int(beacon.offerFrequencySlot) : nil,
 			radioRegion: Int(radioRegion ?? 0),
-			regionPresets: accessoryManager?.loRaRegionPresets ?? [:]
+			regionPresets: accessoryManager?.loRaRegionPresets ?? [:],
+			firmwareVersion: radioNode?.knownFirmwareVersion ?? accessoryManager?.connectedVersion
 		) else {
 			Logger.discovery.info("📡 [Discovery] Beacon pinned slot \(beacon.offerFrequencySlot) that the region doesn't have; not queued")
 			return
