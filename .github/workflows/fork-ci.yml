@@ -1,0 +1,180 @@
+name: Fork CI (Apple Tests & Checks)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_unit_tests:
+        description: "Run iOS Simulator unit test suite (macos-26, Xcode 26.4.1, iPhone 17)"
+        type: boolean
+        default: true
+      test_filter:
+        description: "Optional comma/space-separated -only-testing targets (blank = full ~2,900-test suite)"
+        type: string
+        required: false
+        default: ""
+      run_xcodegen_drift:
+        description: "Verify Meshtastic.xcodeproj matches project.yml (pinned XcodeGen)"
+        type: boolean
+        default: true
+      run_settings_catalogue:
+        description: "Verify SettingsSearchCatalogue.swift is up to date"
+        type: boolean
+        default: true
+      run_swiftlint:
+        description: "Run SwiftLint on Swift files changed relative to origin/main"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Unit Tests (iOS Simulator)
+    if: inputs.run_unit_tests == true
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # The index completeness test parses protobufs/meshtastic/*.proto.
+          submodules: recursive
+
+      - name: Select Xcode
+        # 26.4 or later: mvt-tools 3.x, which VectorTiles needs, declares Swift tools 6.3.
+        run: sudo xcode-select -s /Applications/Xcode_26.4.1.app/Contents/Developer
+
+      - name: List iPhone simulators
+        run: xcrun simctl list devices available | grep -E "^-- |iPhone"
+
+      - name: Run unit tests
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
+        run: |
+          set -o pipefail
+          test_args=()
+          if [[ -n "${TEST_FILTER//[[:space:]]/}" ]]; then
+            for target in ${TEST_FILTER//,/ }; do
+              test_args+=("-only-testing:${target}")
+            done
+          else
+            # Skip the snapshot suites (docs-deploy runs those and they rewrite reference images).
+            skip_tests=()
+            while IFS= read -r suite; do
+              skip_tests+=("-skip-testing:MeshtasticTests/$suite")
+            done < <(
+              python3 - <<'PY'
+          import pathlib
+          import re
+
+          source = pathlib.Path("MeshtasticTests/SwiftUIViewSnapshotTests.swift").read_text()
+          suites = re.findall(r"@Suite\([^\n]+\)\s*\n(?:@MainActor\s*\n)?struct\s+(\w+SnapshotTests)\b", source)
+          print(*suites, sep="\n")
+          PY
+            )
+
+            if (( ${#skip_tests[@]} == 0 )); then
+              echo "Found no snapshot suites to skip — the extraction regex probably broke." >&2
+              exit 1
+            fi
+            test_args=("-only-testing:MeshtasticTests" "${skip_tests[@]}")
+          fi
+
+          if ! xcodebuild test \
+            -workspace Meshtastic.xcworkspace \
+            -scheme Meshtastic \
+            -destination 'platform=iOS Simulator,name=iPhone 17' \
+            "${test_args[@]}" \
+            2>&1 | tee /tmp/xcodebuild-unit.log | tail -40; then
+            echo "── failures from the full log ──" >&2
+            grep -E "error:|✘|: Fatal error|failed \(" /tmp/xcodebuild-unit.log | head -60 >&2
+            exit 1
+          fi
+
+          if ! grep -qE "Test run with [0-9]+ tests" /tmp/xcodebuild-unit.log; then
+            echo "No Swift Testing summary found — did anything actually run?" >&2
+            exit 1
+          fi
+          executed=$(grep -oE "Test run with [0-9]+ tests" /tmp/xcodebuild-unit.log | tail -1 | grep -oE "[0-9]+")
+          echo "Executed $executed tests"
+          echo "### Unit Tests Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Executed **$executed** Swift Testing test(s) (filter: \`${TEST_FILTER:-full suite}\`)." >> "$GITHUB_STEP_SUMMARY"
+          if [[ -z "${TEST_FILTER//[[:space:]]/}" ]] && (( executed < 2000 )); then
+            echo "Expected the full unit suite (~2,900 tests), only $executed ran." >&2
+            exit 1
+          fi
+
+  xcodegen-drift:
+    name: XcodeGen drift
+    if: inputs.run_xcodegen_drift == true
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned XcodeGen
+        run: |
+          version=$(tr -d '[:space:]' < .xcodegen-version)
+          echo "Pinned XcodeGen: $version"
+          curl -fsSL -o /tmp/xcodegen.zip \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${version}/xcodegen.zip"
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen-dist
+          echo "/tmp/xcodegen-dist/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Assert the exact pinned version
+        run: |
+          want=$(tr -d '[:space:]' < .xcodegen-version)
+          have=$(xcodegen --version | sed 's/Version: //' | tr -d '[:space:]')
+          if [ "$have" != "$want" ]; then
+            echo "::error::XcodeGen $have found, but $want is pinned in .xcodegen-version."
+            exit 1
+          fi
+          echo "XcodeGen $have matches the pin."
+
+      - name: Regenerate
+        run: xcodegen generate
+
+      - name: Fail on drift
+        run: |
+          git add -A Meshtastic.xcodeproj
+          if ! git diff --staged --quiet -- Meshtastic.xcodeproj; then
+            echo "::error::Meshtastic.xcodeproj is out of date. Regenerate with XcodeGen $(tr -d '[:space:]' < .xcodegen-version) and commit."
+            git diff --staged --stat -- Meshtastic.xcodeproj
+            git diff --staged -- Meshtastic.xcodeproj | head -200
+            exit 1
+          fi
+          echo "Committed project matches project.yml."
+
+  settings-catalogue:
+    name: Settings catalogue drift
+    if: inputs.run_settings_catalogue == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fail on a stale catalogue
+        run: python3 scripts/generate-settings-catalogue.py --check
+
+  swiftlint:
+    name: SwiftLint
+    if: inputs.run_swiftlint == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch origin/main for diff base
+        run: git fetch origin main:refs/remotes/origin/main
+
+      - name: SwiftLint (changed Swift files vs origin/main)
+        uses: norio-nomura/action-swiftlint@3.2.1
+        env:
+          DIFF_BASE: main
